@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>মাঙ্গা বাংলা (Gemini)</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#101012;color:#eee;font:16px/1.5 system-ui,"Noto Sans Bengali","Kohinoor Bangla",sans-serif}
+.bar{position:sticky;top:0;z-index:5;background:#17171b;padding:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #2b2b33}
+button,label.b{background:#7a5cff;color:#fff;border:0;border-radius:10px;padding:10px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.a{background:#2a2a32}
+button:disabled{opacity:.45}
+input[type=file]{display:none}
+#set{padding:10px;background:#1b1b21;border-bottom:1px solid #2b2b33;font-size:14px}
+#set input{width:100%;box-sizing:border-box;margin:4px 0 10px;padding:9px;border-radius:8px;border:1px solid #3a3a44;background:#101012;color:#eee;font:inherit}
+#set a{color:#a994ff}
+#msg{font-size:13px;color:#aaa;padding:8px 10px;min-height:20px}
+.page{position:relative;container-type:inline-size;max-width:800px;margin:0 auto 2px;background:#222}
+.page img{display:block;width:100%;height:auto}
+.st{position:absolute;right:6px;top:6px;background:#000b;padding:1px 9px;border-radius:8px;font-size:12px;z-index:2}
+.box{position:absolute;background:#fff;color:#000;border-radius:24% / 32%;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:700;line-height:1.25;overflow:hidden;box-sizing:border-box;padding:.3cqw .6cqw}
+</style>
+</head>
+<body>
+<div class="bar">
+  <label class="b">📂 পেজ / CBZ<input id="f" type="file" accept="image/*,.cbz,.zip,application/zip,application/octet-stream" multiple></label>
+  <button id="go" disabled>▶ পুরোটা অনুবাদ</button>
+  <button id="stop" class="a" disabled>⏹ থামাও</button>
+  <button id="all" class="a" disabled>আসল / বাংলা</button>
+  <button id="setb" class="a">⚙</button>
+</div>
+<div id="set" hidden>
+  Gemini API Key (ফ্রি: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>)
+  <input id="key" type="password" placeholder="AIza..." autocomplete="off">
+  মডেলের নাম
+  <input id="model" placeholder="gemini-2.5-flash">
+  <button id="savekey">সেভ</button>
+</div>
+<div id="msg">ওপরে "পেজ / CBZ" চেপে মাঙ্গার ছবি বা CBZ দিন, তারপর "পুরোটা অনুবাদ" চাপুন।</div>
+<div id="pages"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $ = s => document.querySelector(s), LS = localStorage;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const msg = t => { $("#msg").textContent = t; };
+let pages = [], running = false, stopFlag = false, allOn = true;
+
+$("#key").value = LS.getItem("gk") || "";
+$("#model").value = LS.getItem("gm") || "gemini-2.5-flash";
+if (!LS.getItem("gk")) $("#set").hidden = false;
+$("#setb").onclick = () => { $("#set").hidden = !$("#set").hidden; };
+$("#savekey").onclick = () => {
+  LS.setItem("gk", $("#key").value.trim());
+  LS.setItem("gm", $("#model").value.trim() || "gemini-2.5-flash");
+  $("#set").hidden = true; msg("সেভ হয়েছে।");
+};
+
+const PROMPT = (w, h) => `This image (${w}x${h} pixels) is one page, or a horizontal slice of a longer page, of a comic (manga, manhwa, webtoon or western comic).
+List EVERY separate speech bubble, thought bubble, narration box and meaningful sign text, in reading order (manga: right-to-left, top-to-bottom; manhwa/webtoon: top-to-bottom).
+Rules:
+- One entry per separate bubble. NEVER merge text from different bubbles. Tiny bubbles with one word or a name get their own entry.
+- Skip any bubble cut off by the top or bottom edge of the image.
+- Skip pure sound effects unless they matter to the story.
+- "bn": do NOT translate word-for-word. Write what a Bengali-speaking character would naturally say in that moment: everyday spoken Bengali (চলিত ভাষা) with the same tone, emotion and personality as the original, adapting idioms, honorifics and exclamations so they feel native (e.g. onii-chan → ভাইয়া or দাদা). Keep character names as Bengali transliteration. Keep it about as short as the original or shorter so it fits the bubble.
+- "box_2d": [ymin, xmin, ymax, xmax] tight around ALL the original text lines inside that bubble, normalized to 0-1000.
+Return ONLY a JSON array like [{"orig":"...","bn":"...","box_2d":[ymin,xmin,ymax,xmax]}].`;
+
+// ---------- ফাইল নেওয়া ----------
+$("#f").onchange = async e => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  msg("পেজ লোড হচ্ছে…");
+  const list = [];
+  for (const f of files) {
+    if (/\.(cbz|zip)$/i.test(f.name)) {
+      const z = await JSZip.loadAsync(f);
+      const ents = Object.values(z.files).filter(x => !x.dir && /\.(jpe?g|png|webp)$/i.test(x.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      for (const en of ents) list.push({ key: f.name + "/" + en.name + ":" + (en._data?.uncompressedSize || ""), label: en.name, blob: await en.async("blob") });
+    } else list.push({ key: f.name + ":" + f.size, label: f.name, blob: f });
+  }
+  if (!files.some(f => /\.(cbz|zip)$/i.test(f.name))) list.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  $("#pages").textContent = "";
+  pages = list.map(it => {
+    const el = document.createElement("div"); el.className = "page";
+    const img = document.createElement("img"); img.src = URL.createObjectURL(it.blob);
+    const st = document.createElement("span"); st.className = "st"; st.textContent = "•";
+    el.append(img, st); $("#pages").appendChild(el);
+    const p = { ...it, el, st, items: [], shown: new Set(), ar: 1, done: false };
+    el.addEventListener("click", ev => tap(p, ev));
+    return p;
+  });
+  $("#go").disabled = !pages.length;
+  // আগে অনুবাদ করা পেজ থাকলে সঙ্গে সঙ্গে দেখায়
+  pages.forEach(p => { const c = LS.getItem("bn:" + p.key); if (c) { try { p.items = JSON.parse(c.split("\n")[1]); p.ar = +c.split("\n")[0]; p.done = true; p.st.textContent = "✓"; showAll(p); } catch (e) {} } });
+  $("#all").disabled = !pages.some(p => p.done);
+  msg(pages.length + "টি পেজ। এবার \"পুরোটা অনুবাদ\" চাপুন।");
+};
+
+// ---------- অনুবাদ চালানো ----------
+$("#go").onclick = async () => {
+  if (running) return;
+  if (!LS.getItem("gk")) { $("#set").hidden = false; return; }
+  running = true; stopFlag = false;
+  $("#go").disabled = true; $("#stop").disabled = false;
+  let n = 0;
+  for (const p of pages) {
+    if (stopFlag) break;
+    if (p.done) { n++; continue; }
+    p.st.textContent = "…"; msg(`অনুবাদ হচ্ছে: পেজ ${n + 1} / ${pages.length}`);
+    try { await doPage(p); p.done = true; p.st.textContent = "✓"; $("#all").disabled = false; }
+    catch (e) { p.st.textContent = "✗"; msg("ত্রুটি: " + e.message + " (আবার ▶ চাপলে এই পেজ থেকে চলবে)"); break; }
+    n++;
+  }
+  if (!stopFlag && n === pages.length) msg("সব পেজ হয়ে গেছে। বাবলে টিপ দিয়ে আসল/বাংলা বদলাতে পারেন।");
+  else if (stopFlag) msg("থামানো হয়েছে।");
+  running = false; $("#go").disabled = false; $("#stop").disabled = true;
+};
+$("#stop").onclick = () => { stopFlag = true; };
+
+$("#all").onclick = () => {
+  allOn = !allOn;
+  pages.forEach(p => { p.shown = allOn ? new Set(p.items.keys()) : new Set(); render(p); });
+};
+
+function tiles(cw, ch) {
+  const th = Math.round(cw * 1.5), ov = Math.round(cw * 0.25);
+  if (ch <= th * 1.25) return [{ y0: 0, y1: ch, own0: 0, own1: ch }];
+  const step = th - ov, n = Math.ceil((ch - ov) / step), t = [];
+  for (let i = 0; i < n; i++) { const y0 = Math.min(i * step, ch - th); t.push({ y0, y1: Math.min(y0 + th, ch) }); }
+  t.forEach((s, i) => {
+    s.own0 = i === 0 ? 0 : (s.y0 + t[i - 1].y1) / 2;
+    s.own1 = i === n - 1 ? ch : (t[i + 1].y0 + s.y1) / 2;
+  });
+  return t;
+}
+
+async function doPage(p) {
+  const bm = await createImageBitmap(p.blob);
+  const k = Math.min(1, 1400 / bm.width), cw = Math.round(bm.width * k), ch = Math.round(bm.height * k);
+  p.ar = ch / cw;
+  const all = [];
+  for (const s of tiles(cw, ch)) {
+    if (stopFlag) throw new Error("থামানো হয়েছে");
+    all.push(...await runTile(bm, k, cw, ch, s));
+  }
+  bm.close?.();
+  p.items = all;
+  try { LS.setItem("bn:" + p.key, p.ar + "\n" + JSON.stringify(all)); } catch (e) {}
+  showAll(p);
+}
+
+async function runTile(bm, k, cw, ch, s) {
+  const h = s.y1 - s.y0, c = document.createElement("canvas");
+  c.width = cw; c.height = h;
+  c.getContext("2d").drawImage(bm, 0, s.y0 / k, bm.width, h / k, 0, 0, cw, h);
+  const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
+  const data = await gemini(PROMPT(cw, h), b64);
+  return (Array.isArray(data) ? data : [])
+    .filter(d => d && d.bn && Array.isArray(d.box_2d) && d.box_2d.length === 4)
+    .map(d => {
+      const [y0, x0, y1, x1] = d.box_2d.map(Number);
+      return { orig: d.orig || "", bn: String(d.bn), b: [x0 / 1000, (y0 / 1000 * h + s.y0) / ch, (x1 - x0) / 1000, (y1 - y0) / 1000 * h / ch] };
+    })
+    .filter(it => it.b.every(isFinite))
+    .filter(it => { const cy = (it.b[1] + it.b[3] / 2) * ch; return cy >= s.own0 && cy < s.own1; });
+}
+
+async function gemini(prompt, b64) {
+  const key = LS.getItem("gk"), model = LS.getItem("gm") || "gemini-2.5-flash";
+  const body = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }],
+    generationConfig: { responseMimeType: "application/json" }
+  });
+  for (let t = 0; t < 3; t++) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body
+    });
+    if (r.status === 429 || r.status === 503) { msg("সীমা ছুঁয়েছে, অপেক্ষা করছি…"); await sleep(15000 * (t + 1)); continue; }
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error?.message || ("HTTP " + r.status));
+    const txt = (j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("");
+    return JSON.parse(txt.replace(/^```json|```$/g, "").trim());
+  }
+  throw new Error("Gemini-র সীমা পার হয়েছে, একটু পরে আবার চালান");
+}
+
+// ---------- বাবলের ওপর বাংলা বসানো ----------
+function showAll(p) { p.shown = allOn ? new Set(p.items.keys()) : new Set(); render(p); }
+
+function tap(p, e) {
+  const r = p.el.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  let best = -1, bd = 1e9;
+  p.items.forEach((it, i) => {
+    const [bx, by, bw, bh] = it.b;
+    const d = Math.hypot(Math.max(bx - x, 0, x - (bx + bw)), Math.max(by - y, 0, y - (by + bh)) * p.ar);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best < 0 || bd > 0.06) return;
+  p.shown.has(best) ? p.shown.delete(best) : p.shown.add(best);
+  render(p);
+}
+
+function render(p) {
+  p.el.querySelectorAll(".box").forEach(n => n.remove());
+  p.items.forEach((it, i) => {
+    if (!p.shown.has(i)) return;
+    let [x, y, w, h] = it.b.map(v => Math.max(0, Math.min(1, v)));
+    const px = 0.008, py = px / p.ar;
+    x -= px; y -= py; w += 2 * px; h += 2 * py;
+    const minW = 0.5 * h * p.ar;
+    if (w < minW) { x -= (minW - w) / 2; w = minW; }
+    x = Math.max(0, Math.min(1 - w, x)); y = Math.max(0, Math.min(1 - h, y));
+    const el = document.createElement("div");
+    el.className = "box";
+    el.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%`;
+    const chars = Math.max(it.bn.length, 1);
+    el.style.fontSize = Math.max(2.2, Math.min(6, 100 * Math.sqrt(w * h * p.ar / (chars * 2.3)))) + "cqw";
+    el.textContent = it.bn;
+    p.el.appendChild(el);
+    let fs = parseFloat(el.style.fontSize);
+    for (let k = 0; k < 16 && fs > 1.3 && (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1); k++) {
+      fs *= 0.93; el.style.fontSize = fs + "cqw";
+    }
+  });
+}
+</script>
+</body>
+</html>
