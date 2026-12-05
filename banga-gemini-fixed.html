@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>মাঙ্গা বাংলা (Gemini)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Atma:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--f:"Hind Siliguri"}
+body{margin:0;background:#101012;color:#eee;font:16px/1.5 system-ui,"Noto Sans Bengali","Kohinoor Bangla",sans-serif}
+.bar{position:sticky;top:0;z-index:5;background:#17171b;padding:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #2b2b33}
+button,label.b{background:#7a5cff;color:#fff;border:0;border-radius:10px;padding:10px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.a{background:#2a2a32}
+button:disabled{opacity:.45}
+input[type=file]{display:none}
+#set{padding:10px;background:#1b1b21;border-bottom:1px solid #2b2b33;font-size:14px}
+#set input,#set select,#set textarea{width:100%;box-sizing:border-box;margin:4px 0 10px;padding:9px;border-radius:8px;border:1px solid #3a3a44;background:#101012;color:#eee;font:inherit}
+#set textarea{min-height:70px;resize:vertical}
+#set a{color:#a994ff}
+#set .row{display:flex;gap:8px;flex-wrap:wrap}
+#msg{font-size:13px;color:#aaa;padding:8px 10px;min-height:20px}
+.page{position:relative;container-type:inline-size;max-width:800px;margin:0 auto 2px;background:#222;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y pinch-zoom}
+.page img{display:block;width:100%;height:auto;-webkit-user-drag:none}
+.st{position:absolute;right:6px;top:6px;background:#000b;padding:1px 9px;border-radius:8px;font-size:12px;z-index:2;pointer-events:none}
+.ov{position:absolute;pointer-events:none}
+.fb{background:#fff;border-radius:24% / 32%}
+.tx{display:flex;align-items:center;justify-content:center;text-align:center;font-family:var(--f),"Noto Sans Bengali","Kohinoor Bangla",system-ui,sans-serif;font-weight:600;line-height:1.3;color:#111;overflow:hidden;box-sizing:border-box}
+.tx>span{display:block;width:100%;text-wrap:balance;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="bar">
+  <label class="b">📂 পেজ / CBZ<input id="f" type="file" accept="image/*,.cbz,.zip,application/zip,application/octet-stream" multiple></label>
+  <button id="go" disabled>▶ পুরোটা অনুবাদ</button>
+  <button id="stop" class="a" disabled>⏹ থামাও</button>
+  <button id="all" class="a" disabled>আসল / বাংলা</button>
+  <button id="exp" class="a" disabled>💾 বাংলা CBZ</button>
+  <button id="setb" class="a">⚙</button>
+</div>
+<div id="set" hidden>
+  Gemini API Key (ফ্রি: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>)
+  <input id="key" type="password" placeholder="AIza..." autocomplete="off">
+  মডেলের নাম
+  <input id="model" placeholder="gemini-3.5-flash-lite">
+  বাংলা ফন্ট
+  <select id="font"></select>
+  চরিত্র/জায়গার নামের তালিকা (প্রতি লাইনে একটা, যেমন: Takeo=তাকেও)
+  <textarea id="gloss" placeholder="Tanjiro=তানজিরো&#10;Nezuko=নেজুকো"></textarea>
+  <div class="row">
+    <button id="savekey">সেভ</button>
+    <button id="redo" class="a">এই অধ্যায় আবার অনুবাদ</button>
+  </div>
+</div>
+<div id="msg">ওপরে "পেজ / CBZ" চেপে মাঙ্গার ছবি বা CBZ দিন, তারপর "পুরোটা অনুবাদ" চাপুন। কোনো বাবলের বাংলা ভুল মনে হলে সেটা চেপে ধরে রাখুন, লেখা ঠিক করতে পারবেন।</div>
+<div id="pages"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $ = s => document.querySelector(s), LS = localStorage;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const msg = t => { $("#msg").textContent = t; };
+const DEF_MODEL = "gemini-3.5-flash-lite";
+const FONTS = ["Hind Siliguri", "Baloo Da 2", "Atma", "Noto Sans Bengali"];
+let pages = [], running = false, stopFlag = false, allOn = true, exporting = false;
+
+// ---------- সেটিংস ----------
+$("#key").value = LS.getItem("gk") || "";
+if (["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"].includes(LS.getItem("gm"))) LS.setItem("gm", DEF_MODEL);
+$("#model").value = LS.getItem("gm") || DEF_MODEL;
+$("#gloss").value = LS.getItem("gl") || "";
+const fsel = $("#font");
+FONTS.forEach(n => { const o = document.createElement("option"); o.value = o.textContent = n; fsel.appendChild(o); });
+fsel.value = FONTS.includes(LS.getItem("gf")) ? LS.getItem("gf") : FONTS[0];
+const applyFont = () => document.documentElement.style.setProperty("--f", '"' + fsel.value + '"');
+applyFont();
+const fontP = () => document.fonts.load('600 20px "' + fsel.value + '"', "অআকখগ").catch(() => {});
+fsel.onchange = async () => { LS.setItem("gf", fsel.value); applyFont(); await fontP(); pages.forEach(render); };
+if (!LS.getItem("gk")) $("#set").hidden = false;
+$("#setb").onclick = () => { $("#set").hidden = !$("#set").hidden; };
+$("#savekey").onclick = () => {
+  LS.setItem("gk", $("#key").value.trim());
+  LS.setItem("gm", $("#model").value.trim() || DEF_MODEL);
+  LS.setItem("gl", $("#gloss").value);
+  $("#set").hidden = true; msg("সেভ হয়েছে।");
+};
+$("#redo").onclick = () => {
+  if (!pages.length) return msg("আগে পেজ দিন।");
+  if (!confirm("এই অধ্যায়ের সেভ করা সব অনুবাদ মুছে আবার করবেন?")) return;
+  pages.forEach(p => { LS.removeItem("bn:" + p.key); p.items = []; p.done = false; p.bad = false; p.mk = false; p.shown = new Set(); p.st.textContent = "•"; render(p); });
+  refreshBtns(); $("#set").hidden = true; msg("মুছে গেছে। ▶ চাপলে আবার শুরু হবে।");
+};
+function refreshBtns() {
+  $("#all").disabled = !pages.some(p => p.items.length);
+  $("#exp").disabled = exporting || !pages.some(p => p.items.length);
+  $("#go").disabled = running || !pages.length;
+}
+
+// ---------- প্রম্পট ----------
+const PROMPT = (w, h, gloss, ctx) => `This image (${w}x${h} pixels) is one page, or a horizontal slice of a longer page, of a comic (manga, manhwa, webtoon or western comic).
+List EVERY separate speech bubble, thought bubble, narration box and meaningful sign text, in reading order (manga: right-to-left, top-to-bottom; manhwa/webtoon: top-to-bottom).
+Rules:
+- One entry per separate bubble. NEVER merge text from different bubbles. Tiny bubbles with one word or a name get their own entry.
+- Skip any bubble cut off by the top or bottom edge of the image.
+- Skip pure sound effects unless they matter to the story.
+- "bn": do NOT translate word-for-word. Write what a Bengali-speaking character would naturally say in that moment: everyday spoken Bengali (চলিত ভাষা) with the same tone, emotion and personality as the original, adapting idioms, honorifics and exclamations so they feel native (e.g. onii-chan → ভাইয়া or দাদা). Look at the characters in the picture to pick the right pronoun and verb form (তুই / তুমি / আপনি) for who speaks to whom, and keep it consistent. Use Bengali punctuation (। ? ! …). Keep it about as short as the original or shorter so it fits the bubble.
+- Keep character names as Bengali transliteration, spelled the same way every time.
+- "box_2d": [ymin, xmin, ymax, xmax] tight around ALL the original text lines inside that bubble, normalized to 0-1000.
+${gloss ? `Glossary, always use exactly these Bengali spellings for these names and terms:\n${gloss}\n` : ""}${ctx ? `Lines from the previous page(s), only so names, tone and story stay consistent (do NOT output them):\n${ctx}\n` : ""}Return ONLY a JSON array like [{"orig":"...","bn":"...","box_2d":[ymin,xmin,ymax,xmax]}].`;
+
+const glossText = () => ($("#gloss").value || LS.getItem("gl") || "").split("\n").map(s => s.trim()).filter(s => s.includes("=")).join("\n").slice(0, 1500);
+function ctxFor(idx) {
+  const lines = [];
+  for (let i = idx - 1; i >= 0 && i >= idx - 3 && lines.length < 14; i--)
+    for (const it of [...pages[i].items].reverse()) { if (lines.length >= 14) break; lines.unshift(`${String(it.orig).slice(0, 80)} → ${String(it.bn).slice(0, 80)}`); }
+  return lines.join("\n");
+}
+
+// ---------- দেখার সময় ধীরে ধীরে রেন্ডার ----------
+const io = new IntersectionObserver(es => es.forEach(e => {
+  const p = e.target._p;
+  if (p && e.isIntersecting && !p.vis) { p.vis = true; render(p); }
+}), { rootMargin: "1500px 0px" });
+
+// ---------- ফাইল নেওয়া ----------
+$("#f").onchange = async e => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  if (files.some(f => /\.(cbr|rar|7z)$/i.test(f.name))) return msg("CBR/RAR সাপোর্ট নেই। ফাইলটা CBZ বা ZIP করে দিন।");
+  msg("পেজ লোড হচ্ছে…");
+  const list = [];
+  try {
+    for (const f of files) {
+      if (/\.(cbz|zip)$/i.test(f.name)) {
+        const z = await JSZip.loadAsync(f);
+        const ents = Object.values(z.files).filter(x => !x.dir && /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(x.name) && !/__MACOSX/i.test(x.name) && !/(^|\/)\._/.test(x.name))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        for (const en of ents) list.push({ key: f.name + "/" + en.name + ":" + (en._data?.uncompressedSize || ""), label: en.name, blob: await en.async("blob") });
+      } else list.push({ key: f.name + ":" + f.size, label: f.name, blob: f });
+    }
+  } catch (err) { return msg("ফাইল খোলা যায়নি: " + err.message); }
+  if (!files.some(f => /\.(cbz|zip)$/i.test(f.name))) list.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  io.disconnect();
+  pages.forEach(p => URL.revokeObjectURL(p.img.src));
+  $("#pages").textContent = "";
+  pages = list.map(it => makePage(it));
+  pages.forEach(p => {
+    const c = LS.getItem("bn:" + p.key);
+    if (c) {
+      try {
+        const [ar, js] = [c.split("\n")[0], c.split("\n").slice(1).join("\n")];
+        p.items = JSON.parse(js); p.ar = +ar; p.done = true; p.st.textContent = "✓";
+        p.el.style.aspectRatio = (1 / p.ar).toFixed(5);
+        p.shown = allOn ? new Set(p.items.keys()) : new Set();
+      } catch (er) { p.items = []; p.done = false; }
+    }
+    io.observe(p.el);
+  });
+  refreshBtns();
+  msg(pages.length + "টি পেজ। এবার \"পুরোটা অনুবাদ\" চাপুন।");
+};
+
+function makePage(it) {
+  const el = document.createElement("div"); el.className = "page";
+  const img = document.createElement("img"); img.decoding = "async"; img.src = URL.createObjectURL(it.blob);
+  const st = document.createElement("span"); st.className = "st"; st.textContent = "•";
+  el.append(img, st); $("#pages").appendChild(el);
+  const p = { ...it, el, img, st, items: [], shown: new Set(), ar: 1, done: false, bad: false, vis: false, mk: false, rt: 0 };
+  el._p = p;
+  img.addEventListener("load", () => {
+    if (!el.style.aspectRatio && img.naturalWidth) el.style.aspectRatio = img.naturalWidth + "/" + img.naturalHeight;
+    if (p.vis && p.items.length) render(p);
+  });
+  // ট্যাপ = আসল/বাংলা বদল, চেপে ধরা = লেখা ঠিক করা
+  let lp = null, fired = false, sx = 0, sy = 0;
+  const cancel = () => clearTimeout(lp);
+  el.addEventListener("pointerdown", ev => { fired = false; sx = ev.clientX; sy = ev.clientY; cancel(); lp = setTimeout(() => { fired = true; editItem(p, ev); }, 650); });
+  el.addEventListener("pointerup", cancel);
+  el.addEventListener("pointercancel", cancel);
+  el.addEventListener("pointermove", ev => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8) cancel(); });
+  el.addEventListener("contextmenu", ev => ev.preventDefault());
+  el.addEventListener("click", ev => { if (fired) { fired = false; return; } tap(p, ev); });
+  return p;
+}
+
+// ---------- অনুবাদ চালানো ----------
+$("#go").onclick = async () => {
+  if (running) return;
+  if (!LS.getItem("gk")) { $("#set").hidden = false; return msg("আগে Gemini API Key বসিয়ে সেভ করুন।"); }
+  running = true; stopFlag = false;
+  $("#go").disabled = true; $("#stop").disabled = false;
+  let n = 0, skipped = 0;
+  for (let idx = 0; idx < pages.length; idx++) {
+    const p = pages[idx];
+    if (stopFlag) break;
+    if (p.done || p.bad) { n++; continue; }
+    p.st.textContent = "…"; msg(`অনুবাদ হচ্ছে: পেজ ${n + 1} / ${pages.length}`);
+    try { await doPage(p, ctxFor(idx)); p.done = true; p.st.textContent = "✓"; refreshBtns(); }
+    catch (e) {
+      if (e.skip) { p.bad = true; p.st.textContent = "⚠"; skipped++; n++; continue; }
+      p.st.textContent = "✗"; msg("ত্রুটি: " + e.message + " (আবার ▶ চাপলে এই পেজ থেকে চলবে)"); break;
+    }
+    n++;
+  }
+  if (!stopFlag && n === pages.length) msg("সব পেজ হয়ে গেছে" + (skipped ? ` (${skipped}টি পেজের ছবি খোলা যায়নি, ⚠ চিহ্ন দেওয়া)` : "") + "। বাবলে টিপ দিয়ে আসল/বাংলা বদলাতে পারেন, ভুল থাকলে চেপে ধরে ঠিক করুন, শেষে 💾 চাপলে বাংলা CBZ সেভ হবে।");
+  else if (stopFlag) msg("থামানো হয়েছে।");
+  running = false; $("#stop").disabled = true; refreshBtns();
+};
+$("#stop").onclick = () => { stopFlag = true; };
+
+$("#all").onclick = () => {
+  allOn = !allOn;
+  pages.forEach(p => { p.shown = allOn ? new Set(p.items.keys()) : new Set(); render(p); });
+};
+
+function tiles(cw, ch) {
+  const th = Math.round(cw * 1.5), ov = Math.round(cw * 0.25);
+  if (ch <= th * 1.25) return [{ y0: 0, y1: ch, own0: 0, own1: ch }];
+  const step = th - ov, n = Math.ceil((ch - ov) / step), t = [];
+  for (let i = 0; i < n; i++) { const y0 = Math.min(i * step, ch - th); t.push({ y0, y1: Math.min(y0 + th, ch) }); }
+  t.forEach((s, i) => {
+    s.own0 = i === 0 ? 0 : (s.y0 + t[i - 1].y1) / 2;
+    s.own1 = i === n - 1 ? ch : (t[i + 1].y0 + s.y1) / 2;
+  });
+  return t;
+}
+
+async function decodePage(p) {
+  try { return await createImageBitmap(p.blob); } catch (e) {}
+  try {
+    const img = p.img;
+    if (img.decode) await img.decode();
+    if (!img.naturalWidth) throw 0;
+    const s = Math.min(1, 1400 / img.naturalWidth);
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * s));
+    c.height = Math.max(1, Math.round(img.naturalHeight * s));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } catch (e) {
+    const err = new Error("ছবি খোলা যায়নি"); err.skip = true; throw err;
+  }
+}
+
+async function doPage(p, ctx) {
+  const bm = await decodePage(p);
+  const k = Math.min(1, 1400 / bm.width), cw = Math.round(bm.width * k), ch = Math.round(bm.height * k);
+  p.ar = ch / cw;
+  const all = [], gl = glossText();
+  for (const s of tiles(cw, ch)) {
+    if (stopFlag) throw new Error("থামানো হয়েছে");
+    all.push(...await runTile(bm, k, cw, ch, s, gl, ctx));
+    await sleep(700);
+  }
+  bm.close?.();
+  p.items = all; p.mk = false;
+  p.el.style.aspectRatio = (1 / p.ar).toFixed(5);
+  saveCache(p);
+  p.shown = allOn ? new Set(p.items.keys()) : new Set();
+  render(p);
+}
+
+function saveCache(p) {
+  try { LS.setItem("bn:" + p.key, p.ar + "\n" + JSON.stringify(p.items.map(({ orig, bn, b }) => ({ orig, bn, b })))); } catch (e) {}
+}
+
+async function runTile(bm, k, cw, ch, s, gl, ctx) {
+  const h = s.y1 - s.y0, c = document.createElement("canvas");
+  c.width = cw; c.height = h;
+  c.getContext("2d").drawImage(bm, 0, s.y0 / k, bm.width, h / k, 0, 0, cw, h);
+  const b64 = c.toDataURL("image/jpeg", 0.88).split(",")[1];
+  const data = await gemini(PROMPT(cw, h, gl, ctx), b64);
+  return (Array.isArray(data) ? data : [])
+    .filter(d => d && d.bn && Array.isArray(d.box_2d) && d.box_2d.length === 4)
+    .map(d => {
+      const [y0, x0, y1, x1] = d.box_2d.map(Number);
+      return { orig: d.orig || "", bn: String(d.bn), b: [x0 / 1000, (y0 / 1000 * h + s.y0) / ch, (x1 - x0) / 1000, (y1 - y0) / 1000 * h / ch] };
+    })
+    .filter(it => it.b.every(isFinite) && it.b[2] > 0 && it.b[3] > 0)
+    .filter(it => { const cy = (it.b[1] + it.b[3] / 2) * ch; return cy >= s.own0 && cy < s.own1; });
+}
+
+function parseJson(txt) {
+  let t = txt.replace(/^\s*```(?:json)?|```\s*$/g, "").trim();
+  const a = t.indexOf("["), z = t.lastIndexOf("]");
+  if (a >= 0 && z > a) t = t.slice(a, z + 1);
+  const v = JSON.parse(t);
+  if (Array.isArray(v)) return v;
+  const arr = v && Object.values(v).find(Array.isArray);
+  return arr || [];
+}
+
+async function gemini(prompt, b64) {
+  const key = LS.getItem("gk"), model = LS.getItem("gm") || DEF_MODEL;
+  const body = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.3 }
+  });
+  let lastErr = null;
+  for (let t = 0; t < 5; t++) {
+    if (stopFlag) throw new Error("থামানো হয়েছে");
+    let r;
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body
+      });
+    } catch (e) { lastErr = new Error("ইন্টারনেট সংযোগে সমস্যা, আবার চেষ্টা করুন"); msg("ইন্টারনেট সমস্যা, আবার চেষ্টা করছি…"); await sleep(3000 * (t + 1)); continue; }
+    if (r.status === 429 || r.status === 503 || r.status === 500) { lastErr = null; msg("সীমা ছুঁয়েছে, অপেক্ষা করছি…"); await sleep(Math.min(60000, 12000 * (t + 1))); continue; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error?.message || ("HTTP " + r.status));
+    const txt = (j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("");
+    try { return parseJson(txt); } catch (e) { lastErr = new Error("Gemini-র উত্তর পড়া যায়নি, আবার চালান"); await sleep(1500); }
+  }
+  throw lastErr || new Error("Gemini-র সীমা পার হয়েছে, একটু পরে আবার চালান");
+}
+
+// ---------- বাবল শনাক্ত করা (সাদা অংশ ধরে) ----------
+function bubbleMask(img, b) {
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const tx = b[0] * nw, ty = b[1] * nh, tw = b[2] * nw, th = b[3] * nh;
+  const ex = Math.max(tw * 0.9, 40), ey = Math.max(th * 0.9, 40);
+  const rx0 = Math.max(0, Math.floor(tx - ex)), ry0 = Math.max(0, Math.floor(ty - ey));
+  const rx1 = Math.min(nw, Math.ceil(tx + tw + ex)), ry1 = Math.min(nh, Math.ceil(ty + th + ey));
+  const rw = rx1 - rx0, rh = ry1 - ry0;
+  if (rw < 12 || rh < 12 || tw < 4 || th < 4) return null;
+  const s = Math.min(1, 520 / Math.max(rw, rh));
+  const W = Math.max(2, Math.round(rw * s)), H = Math.max(2, Math.round(rh * s)), N = W * H;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, rx0, ry0, rw, rh, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data;
+  const br = new Uint8Array(N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) br[i] = ((d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8) > 214 ? 1 : 0;
+  const tx0 = Math.max(0, Math.floor((tx - rx0) * s)), ty0 = Math.max(0, Math.floor((ty - ry0) * s));
+  const tx1 = Math.min(W - 1, Math.ceil((tx + tw - rx0) * s)), ty1 = Math.min(H - 1, Math.ceil((ty + th - ry0) * s));
+  const q = new Int32Array(N);
+  let qh = 0, qt = 0;
+  // লেখার বক্সের সাদা অংশ থেকে ছড়িয়ে বাবলের ভেতরটা বের করি; ফাঁক দিয়ে বাইরে বেরোলে null
+  const flood = map => {
+    const rg = new Uint8Array(N); qh = 0; qt = 0;
+    for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) { const i = y * W + x; if (map[i] && !rg[i]) { rg[i] = 1; q[qt++] = i; } }
+    if (qt < 6) return null;
+    while (qh < qt) {
+      const i = q[qh++], x = i % W, y = (i - x) / W;
+      if (x > 0 && map[i - 1] && !rg[i - 1]) { rg[i - 1] = 1; q[qt++] = i - 1; }
+      if (x < W - 1 && map[i + 1] && !rg[i + 1]) { rg[i + 1] = 1; q[qt++] = i + 1; }
+      if (y > 0 && map[i - W] && !rg[i - W]) { rg[i - W] = 1; q[qt++] = i - W; }
+      if (y < H - 1 && map[i + W] && !rg[i + W]) { rg[i + W] = 1; q[qt++] = i + W; }
+    }
+    let a = W, b2 = H, c2 = -1, d2 = -1;
+    for (let k = 0; k < qt; k++) { const i = q[k], x = i % W, y = (i - x) / W; if (x < a) a = x; if (x > c2) c2 = x; if (y < b2) b2 = y; if (y > d2) d2 = y; }
+    if ((a === 0 && rx0 > 0) || (c2 === W - 1 && rx1 < nw) || (b2 === 0 && ry0 > 0) || (d2 === H - 1 && ry1 < nh)) return null;
+    if (qt / ((tw * s) * (th * s)) > 16) return null;
+    return rg;
+  };
+  const erode = a => { const o = new Uint8Array(N); for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; o[i] = a[i] & a[i - 1] & a[i + 1] & a[i - W] & a[i + W]; } return o; };
+  let reg = flood(br);
+  if (!reg) { let e = br; for (let k = 0; k < 3; k++) e = erode(e); reg = flood(e); } // ছোট ফাঁক বন্ধ করে আবার চেষ্টা
+  if (!reg) return null;
+  let mnx = W, mny = H, mxx = -1, mxy = -1;
+  // আসল লেখার বক্সও মাস্কে ঢোকাই
+  for (let y = ty0; y <= ty1; y++) for (let x = tx0; x <= tx1; x++) reg[y * W + x] = 1;
+  // ভেতরের ফুটো (অক্ষরের দাগ) ভরাই: বাইরে থেকে ঢুকে যা পাওয়া যায় না সেগুলো ভেতরের
+  const out = new Uint8Array(N); qh = 0; qt = 0;
+  const push = i => { if (!reg[i] && !out[i]) { out[i] = 1; q[qt++] = i; } };
+  for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
+  for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
+  while (qh < qt) {
+    const i = q[qh++], x = i % W, y = (i - x) / W;
+    if (x > 0) push(i - 1); if (x < W - 1) push(i + 1); if (y > 0) push(i - W); if (y < H - 1) push(i + W);
+  }
+  mnx = W; mny = H; mxx = -1; mxy = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!out[y * W + x]) { if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y; }
+  const bw = mxx - mnx + 1, bh = mxy - mny + 1;
+  if (bw < 4 || bh < 4) return null;
+  const mc = document.createElement("canvas"); mc.width = bw; mc.height = bh;
+  const mg = mc.getContext("2d"), id = mg.createImageData(bw, bh), md = id.data;
+  const IW = bw + 1, II = new Int32Array(IW * (bh + 1));
+  for (let y = 0; y < bh; y++) {
+    let row = 0;
+    for (let x = 0; x < bw; x++) {
+      const on = !out[(y + mny) * W + (x + mnx)];
+      if (on) { const j = (y * bw + x) * 4; md[j] = md[j + 1] = md[j + 2] = md[j + 3] = 255; row++; }
+      II[(y + 1) * IW + x + 1] = II[y * IW + x + 1] + row;
+    }
+  }
+  mg.putImageData(id, 0, 0);
+  const full = (x0, y0, x1, y1) => {
+    x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+    if (x0 < 0 || y0 < 0 || x1 > bw || y1 > bh || x1 <= x0 || y1 <= y0) return false;
+    return II[y1 * IW + x1] - II[y0 * IW + x1] - II[y1 * IW + x0] + II[y0 * IW + x0] === (x1 - x0) * (y1 - y0);
+  };
+  // বাবলের ভেতরে বসার মতো সবচেয়ে বড় আয়তক্ষেত্র (লেখার কেন্দ্রে)
+  const cx = Math.min(bw, Math.max(0, ((tx + tw / 2 - rx0) * s) - mnx)), cy = Math.min(bh, Math.max(0, ((ty + th / 2 - ry0) * s) - mny));
+  const asp = Math.sqrt(Math.min(3, Math.max(0.35, tw / th)) * (bw / bh));
+  let lo = 0, hi = 1;
+  for (let it = 0; it < 18; it++) {
+    const m = (lo + hi) / 2, hw = m * Math.max(bw, bh * asp) / 2, hh = hw / asp;
+    if (full(cx - hw, cy - hh, cx + hw, cy + hh)) lo = m; else hi = m;
+  }
+  const hw = lo * Math.max(bw, bh * asp) / 2, hh = hw / asp;
+  const toN = (px, py) => [(rx0 + (px + mnx) / s) / nw, (ry0 + (py + mny) / s) / nh];
+  const [ax, ay] = toN(cx - hw, cy - hh), [bx2, by2] = toN(cx + hw, cy + hh);
+  const [mx0, my0] = toN(0, 0), [mx1, my1] = toN(bw, bh);
+  const inner = lo < 0.12 ? null : [ax, ay, bx2 - ax, by2 - ay];
+  return { r: [mx0, my0, mx1 - mx0, my1 - my0], mc, inner };
+}
+
+function ensureMasks(p) {
+  if (p.mk) return true;
+  const img = p.img;
+  if (!img.complete || !img.naturalWidth) return false;
+  p.items.forEach(it => { try { it._m = bubbleMask(img, it.b); } catch (e) { it._m = null; } });
+  p.mk = true; return true;
+}
+
+function fbRect(p, it) {
+  const [x, y, w, h] = it.b, px = 0.12 * w + 0.01, py = 0.18 * h + 0.01 / p.ar;
+  return [Math.max(0, x - px), Math.max(0, y - py), Math.min(1, w + 2 * px), Math.min(1, h + 2 * py)];
+}
+
+// ---------- বাবলের ওপর বাংলা বসানো ----------
+function showAll(p) { p.shown = allOn ? new Set(p.items.keys()) : new Set(); render(p); }
+
+function hitIndex(p, ev) {
+  const r = p.el.getBoundingClientRect();
+  const x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
+  let best = -1, ba = 1e9;
+  p.items.forEach((it, i) => {
+    const m = it._m; if (!m) return;
+    const [mx, my, mw, mh] = m.r;
+    if (x >= mx && x <= mx + mw && y >= my && y <= my + mh && mw * mh < ba) { ba = mw * mh; best = i; }
+  });
+  if (best >= 0) return best;
+  let bd = 1e9;
+  p.items.forEach((it, i) => {
+    const [bx, by, bw, bh] = it.b;
+    const d = Math.hypot(Math.max(bx - x, 0, x - (bx + bw)), Math.max(by - y, 0, y - (by + bh)) * p.ar);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return bd > 0.06 ? -1 : best;
+}
+
+function tap(p, e) {
+  const i = hitIndex(p, e);
+  if (i < 0) return;
+  p.shown.has(i) ? p.shown.delete(i) : p.shown.add(i);
+  render(p);
+}
+
+function editItem(p, e) {
+  const i = hitIndex(p, e);
+  if (i < 0) return;
+  const it = p.items[i];
+  const t = prompt("বাংলা লেখা ঠিক করুন\n(মূল লেখা: " + (it.orig || "—") + ")", it.bn);
+  if (t === null || !t.trim()) return;
+  it.bn = t.trim(); saveCache(p); p.shown.add(i); render(p);
+}
+
+function geom(p, it) {
+  const m = it._m || null;
+  return { mask: m, inner: (m && m.inner) || fbRect(p, it) };
+}
+
+function fitText(el, sp) {
+  let lo = 1, hi = 4.4;
+  for (let k = 0; k < 9; k++) {
+    const mid = (lo + hi) / 2; el.style.fontSize = mid + "cqw";
+    if (sp.offsetHeight <= el.clientHeight && sp.scrollWidth <= el.clientWidth + 1) lo = mid; else hi = mid;
+  }
+  el.style.fontSize = lo + "cqw";
+}
+
+async function render(p) {
+  const my = ++p.rt;
+  await fontP();
+  if (my !== p.rt) return;
+  p.el.querySelectorAll(".ov").forEach(n => n.remove());
+  if (!p.vis || !p.items.length) return;
+  if (!ensureMasks(p)) return;
+  for (const i of p.shown) {
+    const it = p.items[i]; if (!it) continue;
+    const { mask, inner } = geom(p, it);
+    if (mask) {
+      const c = document.createElement("canvas"); c.width = mask.mc.width; c.height = mask.mc.height;
+      c.getContext("2d").drawImage(mask.mc, 0, 0);
+      c.className = "ov";
+      const [mx, my2, mw, mh] = mask.r;
+      c.style.cssText = `left:${mx * 100}%;top:${my2 * 100}%;width:${mw * 100}%;height:${mh * 100}%`;
+      p.el.appendChild(c);
+    } else {
+      const f = document.createElement("div"); f.className = "ov fb";
+      f.style.cssText = `left:${inner[0] * 100}%;top:${inner[1] * 100}%;width:${inner[2] * 100}%;height:${inner[3] * 100}%`;
+      p.el.appendChild(f);
+    }
+    const el = document.createElement("div"); el.className = "ov tx";
+    el.style.cssText = `left:${inner[0] * 100}%;top:${inner[1] * 100}%;width:${inner[2] * 100}%;height:${inner[3] * 100}%`;
+    const sp = document.createElement("span"); sp.textContent = it.bn; el.appendChild(sp);
+    p.el.appendChild(el);
+    fitText(el, sp);
+  }
+}
+
+// ---------- বাংলা CBZ সেভ ----------
+function drawWrapped(g, text, x, y, w, h, fam, pageW) {
+  const words = text.split(/\s+/).filter(Boolean); if (!words.length) return;
+  const font = fs => `600 ${fs}px "${fam}", "Noto Sans Bengali", "Kohinoor Bangla", sans-serif`;
+  const wrap = (fs, ww) => {
+    g.font = font(fs);
+    const L = []; let cur = "";
+    for (const wd of words) { const t = cur ? cur + " " + wd : wd; if (!cur || g.measureText(t).width <= ww) cur = t; else { L.push(cur); cur = wd; } }
+    if (cur) L.push(cur); return L;
+  };
+  const fits = fs => { const L = wrap(fs, w); return L.length * fs * 1.3 <= h && L.every(l => g.measureText(l).width <= w + 0.5); };
+  let lo = 6, hi = Math.max(8, Math.min(pageW * 0.044, h));
+  for (let k = 0; k < 10; k++) { const m = (lo + hi) / 2; if (fits(m)) lo = m; else hi = m; }
+  const fs = lo; let L = wrap(fs, w);
+  if (L.length > 1) { // লাইনগুলো সমান করি
+    let a = Math.max(...words.map(wd => g.measureText(wd).width)), z = w;
+    for (let k = 0; k < 10; k++) { const m = (a + z) / 2; if (wrap(fs, m).length === L.length) z = m; else a = m; }
+    L = wrap(fs, z);
+  }
+  g.font = font(fs); g.fillStyle = "#111"; g.textAlign = "center"; g.textBaseline = "middle";
+  const lh = fs * 1.3, top = y + h / 2 - (L.length * lh) / 2 + lh / 2;
+  L.forEach((l, i) => g.fillText(l, x + w / 2, top + i * lh));
+}
+
+async function renderPageBlob(p, fam) {
+  if (!p.items.length) return p.blob;
+  const img = p.img;
+  if (!img.complete) await img.decode().catch(() => {});
+  if (!img.naturalWidth) return p.blob;
+  const sc = Math.min(1, 15000 / Math.max(img.naturalWidth, img.naturalHeight));
+  const W = Math.round(img.naturalWidth * sc), H = Math.round(img.naturalHeight * sc);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d"); g.drawImage(img, 0, 0, W, H);
+  ensureMasks(p);
+  for (const it of p.items) {
+    const { mask, inner } = geom(p, it);
+    if (mask) { const [mx, my, mw, mh] = mask.r; g.drawImage(mask.mc, mx * W, my * H, mw * W, mh * H); }
+    else {
+      g.fillStyle = "#fff"; g.beginPath();
+      const rr = 0.3 * Math.min(inner[2] * W, inner[3] * H);
+      if (g.roundRect) g.roundRect(inner[0] * W, inner[1] * H, inner[2] * W, inner[3] * H, rr); else g.rect(inner[0] * W, inner[1] * H, inner[2] * W, inner[3] * H);
+      g.fill();
+    }
+    drawWrapped(g, it.bn, inner[0] * W, inner[1] * H, inner[2] * W, inner[3] * H, fam, W);
+  }
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.92));
+  c.width = c.height = 0;
+  return blob || p.blob;
+}
+
+$("#exp").onclick = async () => {
+  if (exporting || !pages.some(p => p.items.length)) return;
+  exporting = true; refreshBtns();
+  try {
+    const fam = fsel.value;
+    await document.fonts.load('600 20px "' + fam + '"', "অআকখগ").catch(() => {});
+    const zip = new JSZip(); let n = 0;
+    for (const p of pages) {
+      msg(`বাংলা পেজ বানানো হচ্ছে: ${++n} / ${pages.length}`);
+      zip.file(String(n).padStart(3, "0") + ".jpg", await renderPageBlob(p, fam));
+      await sleep(0);
+    }
+    msg("ফাইল তৈরি হচ্ছে…");
+    const out = await zip.generateAsync({ type: "blob", compression: "STORE" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(out); a.download = "bangla-manga.cbz";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    msg("বাংলা CBZ সেভ হয়েছে: bangla-manga.cbz");
+  } catch (e) { msg("সেভ হয়নি: " + e.message); }
+  exporting = false; refreshBtns();
+};
+</script>
+</body>
+</html>
